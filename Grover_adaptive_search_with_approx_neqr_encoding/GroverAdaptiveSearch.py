@@ -1,0 +1,209 @@
+import numpy as np
+import random
+import math
+from qiskit import QuantumCircuit
+from qiskit.quantum_info import Statevector
+
+class GroverAdaptiveSearch:
+    def __init__(self, state_encoder, hobo, offset, lambda_=1.2):
+
+        self.state_encoder = state_encoder
+        self.hobo_dict = hobo
+        self.offset = offset
+
+        self.n_qubits_x = max(max(key) for key in hobo.keys()) + 1
+        max_value = sum(abs(value) for value in hobo.values())
+        self.n_qubits_fx = max(1, math.ceil(math.log2(max_value + offset + 1)))
+
+        self.search_space = 2 ** self.n_qubits_x
+        self.total_qubits = self.n_qubits_x + self.n_qubits_fx
+
+        self.lambda_ = lambda_
+        self.rng = random.Random(42)
+
+        self.no_of_iterations = np.pi * int(math.ceil(math.log2(self.search_space))) / 4
+
+        self.approx_state_encoder = state_encoder.to_gate(
+            label="Approximate QUBO Encoder"
+        )
+
+        self.approx_state_encoder_inverse = self.approx_state_encoder.inverse()
+
+        # Initial random solution
+        self.best_x_in_dec = self.rng.randrange(self.search_space)
+        self.best_x_in_binary = self.decode(self.best_x_in_dec)
+        self.best_fx = self.hobo(self.best_x_in_binary) + offset
+
+        self.history = []
+
+    def hobo(self, solution):
+        fx = 0
+
+        for variables, coefficient in self.hobo_dict.items():
+            product = 1
+
+            for i in variables:
+                product *= solution[i]
+
+            fx += coefficient * product
+
+        return int(fx)
+
+    def decode(self, index):
+        return np.array([
+            (index >> i) & 1
+            for i in range(self.n_qubits_x)
+        ])
+
+    def oracle(self, d, phi=np.pi):
+        '''
+        d : current minimum
+        Oracle marks all objective values less than d.
+        Qiskit qubit 0 represents the LSB.
+        '''
+        oracle = QuantumCircuit(self.n_qubits_fx, name="Oracle")
+
+        if d <= 0:
+            return oracle
+
+        if d >= 2 ** self.n_qubits_fx:
+            return oracle
+
+        binary_d = format(d, f"0{self.n_qubits_fx}b")
+
+        for k in range(self.n_qubits_fx - 1, -1, -1):   # lsb to msb
+            if d & (1 << k):    # current bit in threshold is 1
+                prefix = binary_d[:self.n_qubits_fx - k - 1] + "0"
+
+                # Qubits corresponding to prefix (MSB first)
+                control_qubits = list(range(self.n_qubits_fx - 1, self.n_qubits_fx - len(prefix) - 1, -1))
+
+                # Convert prefix zeros to ones
+                for q, bit in zip(control_qubits, prefix):
+                    if bit == "0":
+                        oracle.x(q)
+
+                # Apply phase
+                if len(control_qubits) == 1:
+                    oracle.p(phi, control_qubits[0])
+                else:
+                    oracle.mcp(phi, control_qubits[:-1], control_qubits[-1])
+
+                # Restore original bit values
+                for q, bit in zip(control_qubits, prefix):
+                    if bit == "0":
+                        oracle.x(q)
+
+        return oracle
+
+    def diffuser(self):
+        # Reflection about the all-zero state
+        qc = QuantumCircuit(self.total_qubits)
+
+        qc.x(range(self.total_qubits))
+
+        if self.total_qubits == 1:
+            qc.z(0)
+
+        else:
+            qc.h(self.total_qubits - 1)
+            qc.mcx(list(range(self.total_qubits - 1)), self.total_qubits - 1)
+            qc.h(self.total_qubits - 1)
+
+        qc.x(range(self.total_qubits))
+
+        return qc
+
+    def grover_circuit(self, threshold, iterations):
+
+        qc = QuantumCircuit(self.total_qubits)
+
+        all_qubits = list(range(self.total_qubits))
+        x_qubits = list(range(self.n_qubits_x))
+        fx_qubits = list(range(self.n_qubits_x, self.total_qubits))
+
+        oracle = self.oracle(threshold)
+
+        diffuser = self.diffuser()
+
+        # Initial approximate basis encoding
+        qc.append(self.approx_state_encoder, all_qubits)
+
+        for _ in range(iterations):
+            # 1. Oracle acts on f(x)
+            qc.compose(oracle, qubits=fx_qubits, inplace=True)
+
+            # 2. Apply inverse approximate encoder
+            qc.append(self.approx_state_encoder_inverse, all_qubits)
+
+            # 3. Reflection about |0...0>
+            qc.compose(diffuser, qubits=all_qubits, inplace=True)
+
+            # 4. Reapply approximate encoder
+            qc.append(self.approx_state_encoder, all_qubits)
+
+        return qc
+
+    def measure(self, threshold, iterations):
+        qc = self.grover_circuit(threshold, iterations)
+        state = Statevector.from_instruction(qc)
+        probabilities = state.probabilities(qargs=list(range(self.n_qubits_x)))
+        result = self.rng.choices(range(self.search_space), weights=probabilities, k=1)[0]
+
+        return result
+
+    def run(self, max_rounds=None):
+        m = 1.0
+        max_m = math.sqrt(self.search_space)
+        R = 0
+
+        print("Initial solution, x:", self.best_x_in_binary)
+        print("Initial cost, f(x):", self.best_fx)
+
+        self.no_of_iterations = self.no_of_iterations if max_rounds is None else max_rounds
+
+        print("\n> Starting Grover Adaptive Search for", self.no_of_iterations, "rounds\n")
+
+        for iteration in range(self.no_of_iterations):
+            # Randomly select Grover iterations
+            j = self.rng.randrange(max(1, math.ceil(m)))    # BHTT
+
+            # Mark all f(x) values < current best value
+            threshold = self.best_fx 
+            candidate_index = self.measure(threshold, j)
+            R += j
+
+            candidate = self.decode(candidate_index)
+            candidate_cost = self.hobo(candidate) + self.offset
+            improved = False
+
+            if candidate_cost < self.best_fx:
+                self.best_x_in_dec = candidate_index
+                self.best_x_in_binary = candidate
+                self.best_fx = candidate_cost 
+
+                m = 1.0
+                improved = True
+
+            else:
+                m = min(self.lambda_ * m, max_m)
+
+            current_info = {
+                "Round": iteration + 1,
+                "Grover_iterations": j,
+                "Candidate": candidate.tolist(),
+                "Candidate_cost": candidate_cost,
+                "Best_solution": self.best_x_in_binary.tolist(),
+                "Best_cost": self.best_fx,
+                "Improved": improved,
+                "m": m
+            }
+
+            self.history.append(current_info)
+
+            print(current_info)
+
+        print("\n> Grover Adaptive Search completed")
+        print(f"Number of queries: {R}")
+
+        return self.best_x_in_binary, self.best_fx

@@ -1,0 +1,113 @@
+import numpy as np
+import math
+
+from qiskit.circuit import QuantumCircuit, QuantumRegister
+from qiskit.quantum_info import Statevector
+from IPython.display import display
+
+class HoboBasisEncoder:
+    def __init__(self):
+        self.x = None
+        self.y = None
+        self.n_vars = 0
+        self.n_output = 0
+        self.function_equation = {}
+        self.compute_circuit = None
+        self.qc = None
+        self.offset = 0
+
+    def add_num(self, num, n_qubits):
+        num = num % (2**n_qubits)
+        num_in_binary = f"{num:0{n_qubits}b}"
+
+        qc = QuantumCircuit(n_qubits)
+
+        for i, bit in enumerate(reversed(num_in_binary)):
+            if int(bit) == 1:
+                for j in range(n_qubits - 1, i, -1):
+                    # Carry occurs when all lower bits are 1
+                    qc.mcx(list(range(i, j)), j)
+
+                qc.x(i)
+
+        return qc
+
+    def controlled_add(self, num, controls, label=""):
+        """
+        Add num to output register y,
+        conditioned on all control qubits being 1.
+        """
+
+        adder = self.add_num(num, len(self.y))
+        adder_gate = adder.to_gate(label=label)
+        controlled_gate = adder_gate.control(len(controls))
+        self.compute_circuit.append(controlled_gate, controls + self.y)
+
+    def build(self, hobo):
+        self.function_equation = hobo
+
+        self.n_vars = max(max(key) for key in hobo.keys()) + 1
+        self.offset = -sum(min(0, int(value)) for value in hobo.values()) # Handle negative coefficients
+        max_value = sum(abs(value) for value in hobo.values())
+        self.n_output = max(1, math.ceil(math.log2(max_value + self.offset + 1)))
+
+        input_reg = QuantumRegister(self.n_vars, "x")
+        output_reg = QuantumRegister(self.n_output, "fx")
+
+        self.x = list(input_reg)
+        self.y = list(output_reg)
+
+        # Circuit for computing f(x), without superposition
+        self.compute_circuit = QuantumCircuit(input_reg, output_reg)
+
+        # Initialize output register with offset
+        if self.offset:
+            offset_adder = self.add_num(self.offset, self.n_output)
+            self.compute_circuit.compose(offset_adder, qubits=self.y, inplace=True)
+
+        # Apply QUBO terms
+        for variables, coefficient in hobo.items():
+            if len(variables) == 1:
+                i = variables[0]
+                self.controlled_add(coefficient, [self.x[i]], label=f"({coefficient}.x{i})")
+
+            elif len(variables) == 2:
+                i, j = variables
+                self.controlled_add(coefficient, [self.x[i], self.x[j]], label=f"({coefficient}.x{i}.x{j})")
+
+        # Final basis-encoded circuit
+        self.qc = QuantumCircuit(input_reg, output_reg)
+        self.qc.h(self.x)
+        self.qc.compose(self.compute_circuit, inplace=True)
+
+        return self.qc
+
+    def read_quantum_states(self, qc=None):
+        if qc == None:
+            qc = self.compute_circuit
+        state = Statevector.from_instruction(qc)
+
+        print("Qubo in basis encoding: |f(x)2.f(x)1.f(x)0> |x2.x1.x0>")
+        display(state.draw("latex"))
+
+        print("In decimal:")
+        for i, amplitude in enumerate(state.data):
+            if abs(amplitude) > 1e-2:
+                basis = format(i, f'0{self.n_vars + self.n_output}b')
+
+                fx_in_binary = basis[:self.n_output]
+                fx = int(fx_in_binary, 2)
+                x_in_binary = basis[self.n_output:]
+                x = int(x_in_binary, 2)
+
+                print(f"x = {x_in_binary}\t f(x) = {fx_in_binary} ==> x = {x}\tf(x) = {fx}")
+
+    def circuit_analysis(self):
+        print("\nCIRCUIT ANALYSIS")
+        print("Total qubits                                    :", self.qc.num_qubits)
+        print("Circuit width (quantum bits + classical bits)   :", self.qc.width())
+        print("Circuit size (total number of operations/gates) :", self.qc.size())
+        print("Circuit depth/layers                            :", self.qc.depth())
+
+        print("\nOPERATION COUNT")
+        print(self.qc.count_ops())
