@@ -84,7 +84,7 @@ class HoboBasisEncoder:
 
     def read_quantum_states(self, qc=None):
         if qc == None:
-            qc = self.compute_circuit
+            qc = self.qc
         state = Statevector.from_instruction(qc)
 
         print("Qubo in basis encoding: |f(x)2.f(x)1.f(x)0> |x2.x1.x0>")
