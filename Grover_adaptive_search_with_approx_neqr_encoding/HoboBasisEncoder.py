@@ -48,11 +48,16 @@ class HoboBasisEncoder:
 
         self.n_vars = max(max(key) for key in hobo.keys()) + 1
         self.offset = -sum(min(0, int(value)) for value in hobo.values()) # Handle negative coefficients
-        max_value = sum(abs(value) for value in hobo.values())
+        max_value = sum(value if value > 0 else 0 for value in hobo.values())
         self.n_output = max(1, math.ceil(math.log2(max_value + self.offset + 1)))
 
+        print(f"Number of variables: {self.n_vars}")
+        print(f"Maximum value of f(x): {max_value}")
+        print(f"Number of output qubits: {self.n_output}")
+        print(f"Offset: {self.offset}")
+
         input_reg = QuantumRegister(self.n_vars, "x")
-        output_reg = QuantumRegister(self.n_output, "fx")
+        output_reg = QuantumRegister(self.n_output, "f(x)")
 
         self.x = list(input_reg)
         self.y = list(output_reg)

@@ -27,14 +27,12 @@ class GroverAdaptiveSearch:
             label="Approximate QUBO Encoder"
         )
 
-        self.approx_state_encoder_inverse = self.approx_state_encoder.inverse()
+        # self.approx_state_encoder_inverse = self.approx_state_encoder.inverse()
 
         # Initial random solution
         self.best_x_in_dec = self.rng.randrange(self.search_space)
         self.best_x_in_binary = self.decode(self.best_x_in_dec)
         self.best_fx = self.hobo(self.best_x_in_binary) + offset
-
-        self.history = []
 
     def hobo(self, solution):
         fx = 0
@@ -98,24 +96,23 @@ class GroverAdaptiveSearch:
 
     def diffuser(self):
         # Reflection about the all-zero state
-        qc = QuantumCircuit(self.total_qubits)
+        qc = QuantumCircuit(self.n_qubits_x)
 
-        qc.x(range(self.total_qubits))
+        qc.x(range(self.n_qubits_x))
 
-        if self.total_qubits == 1:
+        if self.n_qubits_x == 1:
             qc.z(0)
 
         else:
-            qc.h(self.total_qubits - 1)
-            qc.mcx(list(range(self.total_qubits - 1)), self.total_qubits - 1)
-            qc.h(self.total_qubits - 1)
+            qc.h(self.n_qubits_x - 1)
+            qc.mcx(list(range(self.n_qubits_x - 1)), self.n_qubits_x - 1)
+            qc.h(self.n_qubits_x - 1)
 
-        qc.x(range(self.total_qubits))
+        qc.x(range(self.n_qubits_x))
 
         return qc
 
     def grover_circuit(self, threshold, iterations):
-
         qc = QuantumCircuit(self.total_qubits)
 
         all_qubits = list(range(self.total_qubits))
@@ -123,7 +120,6 @@ class GroverAdaptiveSearch:
         fx_qubits = list(range(self.n_qubits_x, self.total_qubits))
 
         oracle = self.oracle(threshold)
-
         diffuser = self.diffuser()
 
         # Initial approximate basis encoding
@@ -133,14 +129,14 @@ class GroverAdaptiveSearch:
             # 1. Oracle acts on f(x)
             qc.compose(oracle, qubits=fx_qubits, inplace=True)
 
-            # 2. Apply inverse approximate encoder
-            qc.append(self.approx_state_encoder_inverse, all_qubits)
+            # # 2. Apply inverse approximate encoder
+            # qc.append(self.approx_state_encoder_inverse, all_qubits)
 
             # 3. Reflection about |0...0>
-            qc.compose(diffuser, qubits=all_qubits, inplace=True)
+            qc.compose(diffuser, qubits=x_qubits, inplace=True)
 
-            # 4. Reapply approximate encoder
-            qc.append(self.approx_state_encoder, all_qubits)
+            # # 4. Reapply approximate encoder
+            # qc.append(self.approx_state_encoder, all_qubits)
 
         return qc
 
@@ -156,6 +152,7 @@ class GroverAdaptiveSearch:
         m = 1.0
         max_m = math.sqrt(self.search_space)
         R = 0
+        lower_bound = 0
 
         print("Initial solution, x:", self.best_x_in_binary)
         print("Initial cost, f(x):", self.best_fx)
@@ -166,7 +163,13 @@ class GroverAdaptiveSearch:
 
         for iteration in range(self.no_of_iterations):
             # Randomly select Grover iterations
-            j = self.rng.randrange(max(1, math.ceil(m)))    # BHTT
+            upper_bound = max(1, math.floor(m))+1
+            if upper_bound > lower_bound:
+                j = self.rng.randrange(lower_bound, upper_bound)    # BHTT # randrange(a.b) returns a random integer N such that a <= N < b
+            else:
+                j = 0
+
+            print(f"Round {iteration + 1}, j = {j}, range = [{lower_bound}, {upper_bound}), m = {m:.2f}")
 
             # Mark all f(x) values < current best value
             threshold = self.best_fx 
@@ -182,24 +185,21 @@ class GroverAdaptiveSearch:
                 self.best_x_in_binary = candidate
                 self.best_fx = candidate_cost 
 
-                m = 1.0
+                m = j + 1   # iteration window moved to current j and j + 1
                 improved = True
+                if j != 0: # grover search was performed, so we can increase the lower bound for j in the next round
+                    lower_bound = j + 1
 
             else:
                 m = min(self.lambda_ * m, max_m)
 
             current_info = {
-                "Round": iteration + 1,
-                "Grover_iterations": j,
                 "Candidate": candidate.tolist(),
                 "Candidate_cost": candidate_cost,
                 "Best_solution": self.best_x_in_binary.tolist(),
                 "Best_cost": self.best_fx,
-                "Improved": improved,
-                "m": m
+                "Improved": improved
             }
-
-            self.history.append(current_info)
 
             print(current_info)
 
