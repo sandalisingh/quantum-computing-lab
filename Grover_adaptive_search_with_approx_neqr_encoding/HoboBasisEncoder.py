@@ -43,18 +43,17 @@ class HoboBasisEncoder:
         controlled_gate = adder_gate.control(len(controls))
         self.compute_circuit.append(controlled_gate, controls + self.y)
 
-    def build(self, hobo):
+    def build(self, hobo, constant_term):
         self.function_equation = hobo
 
         self.n_vars = max(max(key) for key in hobo.keys()) + 1
-        self.offset = -sum(min(0, int(value)) for value in hobo.values()) # Handle negative coefficients
         max_value = sum(value if value > 0 else 0 for value in hobo.values())
         self.n_output = max(1, math.ceil(math.log2(max_value + self.offset + 1)))
 
         print(f"Number of variables: {self.n_vars}")
         print(f"Maximum value of f(x): {max_value}")
         print(f"Number of output qubits: {self.n_output}")
-        print(f"Offset: {self.offset}")
+        print(f"Constant term: {constant_term}")
 
         input_reg = QuantumRegister(self.n_vars, "x")
         output_reg = QuantumRegister(self.n_output, "f(x)")
@@ -65,10 +64,11 @@ class HoboBasisEncoder:
         # Circuit for computing f(x), without superposition
         self.compute_circuit = QuantumCircuit(input_reg, output_reg)
 
-        # Initialize output register with offset
-        if self.offset:
-            offset_adder = self.add_num(self.offset, self.n_output)
-            self.compute_circuit.compose(offset_adder, qubits=self.y, inplace=True)
+        # # Initialize output register with offset
+        if constant_term:
+            constant_term_adder = self.add_num(constant_term, self.n_output)
+            self.compute_circuit.compose(constant_term_adder, qubits=self.y, inplace=True)
+            # self.compute_circuit.barrier(label=f"Added constant term = {constant_term} | {constant_term:b}")
 
         # Apply QUBO terms
         for variables, coefficient in hobo.items():
@@ -82,20 +82,18 @@ class HoboBasisEncoder:
 
         # Final basis-encoded circuit
         self.qc = QuantumCircuit(input_reg, output_reg)
-        self.qc.h(self.x)
+        # self.qc.h(self.x)
+        # self.qc.barrier(label="All possible x")
         self.qc.compose(self.compute_circuit, inplace=True)
+        # self.qc.barrier(label="Compute f(x)")
 
-        return self.qc
+        return self.qc, self.n_vars, self.n_output
 
     def read_quantum_states(self, qc=None):
         if qc == None:
             qc = self.qc
         state = Statevector.from_instruction(qc)
 
-        print("Qubo in basis encoding: |f(x)2.f(x)1.f(x)0> |x2.x1.x0>")
-        display(state.draw("latex"))
-
-        print("In decimal:")
         for i, amplitude in enumerate(state.data):
             if abs(amplitude) > 1e-2:
                 basis = format(i, f'0{self.n_vars + self.n_output}b')
@@ -105,7 +103,7 @@ class HoboBasisEncoder:
                 x_in_binary = basis[self.n_output:]
                 x = int(x_in_binary, 2)
 
-                print(f"x = {x_in_binary}\t f(x) = {fx_in_binary} ==> x = {x}\tf(x) = {fx}")
+                print(f"x = {x_in_binary}\t==>\tf(x) = {fx}")
 
     def circuit_analysis(self):
         print("\nCIRCUIT ANALYSIS")

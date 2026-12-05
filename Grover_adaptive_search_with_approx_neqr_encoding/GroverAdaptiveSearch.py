@@ -2,19 +2,38 @@ from IPython.display import display
 import numpy as np
 import random
 import math
+import matplotlib.pyplot as plt
 from qiskit import QuantumCircuit, QuantumRegister
 from qiskit.quantum_info import Statevector
 
+def plot_signed_amplitude(state, title, n_qubits_x):
+    labels, amplitudes = [], []
+
+    for i, a in enumerate(state.data):
+        if abs(a) > 1e-2:
+            x = i & ((1 << n_qubits_x) - 1)
+            fx = i >> n_qubits_x
+
+            labels.append(f"{format(x, f'0{n_qubits_x}b')} | {fx}")
+            amplitudes.append(np.real(a))
+
+    fig, ax = plt.subplots(figsize=(25, 6))
+    ax.bar(labels, amplitudes)
+    ax.axhline(0, color="black", linewidth=1)
+    ax.set(title=title, xlabel="x (binary) | f(x) (decimal)", ylabel="Signed Amplitude")
+    ax.tick_params(axis="x", labelrotation=90)
+    ax.grid(axis="y", alpha=0.3)
+    fig.tight_layout()
+    plt.show()
+
 class GroverAdaptiveSearch:
-    def __init__(self, state_encoder, hobo, constant_term, lambda_=1.2):
+    def __init__(self, state_encoder, hobo, constant_term, n_qubits_x, n_qubits_fx, lambda_=1.2):
 
         self.state_encoder = state_encoder
         self.hobo_dict = hobo
         self.constant_term = constant_term
-
-        self.n_qubits_x = max(max(key) for key in hobo.keys()) + 1
-        max_value = sum(value if value > 0 else 0 for value in hobo.values())
-        self.n_qubits_fx = max(1, math.ceil(math.log2(max_value + self.constant_term + 1)))
+        self.n_qubits_x = n_qubits_x
+        self.n_qubits_fx = n_qubits_fx
 
         self.search_space = 2 ** self.n_qubits_x
         self.total_qubits = self.n_qubits_x + self.n_qubits_fx
@@ -25,15 +44,19 @@ class GroverAdaptiveSearch:
         self.no_of_iterations = np.pi * int(math.ceil(math.log2(self.search_space))) / 4
 
         self.approx_state_encoder = state_encoder.to_gate(
-            label="Approximate QUBO Encoder"
+            label="HUBO Encoder"
         )
 
-        # self.approx_state_encoder_inverse = self.approx_state_encoder.inverse()
+        self.approx_state_encoder_inverse = self.approx_state_encoder.inverse()
 
         # Initial random solution
         self.best_x_in_dec = self.rng.randrange(self.search_space)
         self.best_x_in_binary = self.decode(self.best_x_in_dec)
         self.best_fx = self.hobo(self.best_x_in_binary) + self.constant_term
+
+        # print intial set up
+        print("Number of qubits for x:", self.n_qubits_x)
+        print("Number of qubits for f(x):", self.n_qubits_fx)
 
     def hobo(self, solution):
         fx = 0
@@ -71,10 +94,10 @@ class GroverAdaptiveSearch:
         binary_d = format(d, f"0{self.n_qubits_fx}b")
         print(f"Oracle threshold: {d}, binary: {binary_d}")
 
-        for k in range(1, self.n_qubits_fx):   # lsb to msb
+        for k in range(0, self.n_qubits_fx):   # lsb to msb
             if d & (1 << k):    # current bit in threshold is 1
-                print(f"Marking all f(x) values with {k}th bit from lsb = 0")
-                prefix = binary_d[:self.n_qubits_fx - k] + "1"
+                print(f"Marking all f(x) values with {k+1}th bit from lsb = 0")
+                prefix = binary_d[:self.n_qubits_fx - k - 1] + "0"
                 print(f"Prefix: {prefix}")
 
                 # Qubits corresponding to prefix (MSB first)
@@ -99,26 +122,26 @@ class GroverAdaptiveSearch:
 
         return oracle
 
-    def diffuser(self):
-        # Reflection about the all-zero state
-        qc = QuantumCircuit(self.n_qubits_x)
+    def diffuser(self, phi=np.pi):
+        qc = QuantumCircuit(self.n_qubits_x, name="Long Diffuser")
 
+        qc.h(range(self.n_qubits_x))
         qc.x(range(self.n_qubits_x))
 
         if self.n_qubits_x == 1:
-            qc.z(0)
-
+            qc.p(phi, 0)
         else:
-            qc.h(self.n_qubits_x - 1)
-            qc.mcx(list(range(self.n_qubits_x - 1)), self.n_qubits_x - 1)
-            qc.h(self.n_qubits_x - 1)
+            qc.mcp(phi, list(range(self.n_qubits_x - 1)), self.n_qubits_x - 1)
 
         qc.x(range(self.n_qubits_x))
+        qc.h(range(self.n_qubits_x))
 
         return qc
 
     def grover_circuit(self, threshold, iterations):
-        qc = QuantumCircuit(self.total_qubits)
+        x_reg = QuantumRegister(self.n_qubits_x, "x")
+        fx_reg = QuantumRegister(self.n_qubits_fx, "f(x)")
+        qc = QuantumCircuit(x_reg, fx_reg)
 
         all_qubits = list(range(self.total_qubits))
         x_qubits = list(range(self.n_qubits_x))
@@ -127,17 +150,36 @@ class GroverAdaptiveSearch:
         oracle = self.oracle(threshold)
         diffuser = self.diffuser()
 
-        x_reg = QuantumRegister(self.n_qubits_x, name="x")
-        fx_reg = QuantumRegister(self.n_qubits_fx, name="f(x)")
-        grover_circuit = QuantumCircuit(x_reg, fx_reg, name="Grover Circuit")
-        grover_circuit.compose(oracle, qubits=fx_qubits, inplace=True)
-        grover_circuit.barrier(label="Oracle")
-        grover_circuit.compose(diffuser, qubits=x_qubits, inplace=True)
-        grover_circuit.barrier(label="Diffuser")
-        display(grover_circuit.draw("mpl", scale=0.5, fold=-1))
+        qc.h(x_qubits)
+        qc.barrier(label="All possible x")
 
-        for _ in range(iterations):
-            qc.compose(grover_circuit, inplace=True)
+        for i in range(iterations):
+            qc.compose(self.approx_state_encoder, inplace=True)
+            qc.barrier(label="Compute f(x)")
+            state = Statevector.from_instruction(qc)
+            # display(state.draw("latex"))
+            plot_signed_amplitude(state, f"Compute f(x) [Iteration {i + 1}]", self.n_qubits_x)
+
+            qc.compose(oracle, qubits=fx_qubits, inplace=True)
+            qc.barrier(label="Oracle")
+            state = Statevector.from_instruction(qc)
+            # display(state.draw("latex"))
+            plot_signed_amplitude(state, f"Oracle [Iteration {i + 1}]", self.n_qubits_x)
+
+            qc.compose(self.approx_state_encoder_inverse, inplace=True)
+            qc.barrier(label="Uncompute f(x)")
+            state = Statevector.from_instruction(qc)
+            # display(state.draw("latex"))
+            plot_signed_amplitude(state, f"Uncompute f(x) [Iteration {i + 1}]", self.n_qubits_x)
+
+            qc.compose(diffuser, qubits=x_qubits, inplace=True)
+            qc.barrier(label="Diffuser")
+            state = Statevector.from_instruction(qc)
+            # display(state.draw("latex"))
+            plot_signed_amplitude(state, f"Diffuser [Iteration {i + 1}]", self.n_qubits_x)
+
+            if i==0:
+                display(qc.draw("mpl", scale=0.5, fold=-1))
 
         return qc
 
@@ -170,7 +212,7 @@ class GroverAdaptiveSearch:
             else:
                 j = 0
 
-            print(f"Round {iteration + 1}, j = {j}, range = [{lower_bound}, {upper_bound}), m = {m:.2f}")
+            print(f"\n\nRound {iteration + 1}, j = {j}, range = [{lower_bound}, {upper_bound}), m = {m:.2f}")
 
             # Mark all f(x) values < current best value
             threshold = self.best_fx 
