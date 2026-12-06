@@ -3,3 +3,6 @@ __pycache__/
 .ipynb_checkpoints/
 *.npz
 .DS_Store
+
+*.pkl
+*.csv
