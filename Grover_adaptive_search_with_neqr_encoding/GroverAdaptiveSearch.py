@@ -25,6 +25,7 @@ def plot_signed_amplitude(state, title, n_qubits_x):
     ax.grid(axis="y", alpha=0.3)
     fig.tight_layout()
     plt.show()
+    plt.close(fig)
 
 class GroverAdaptiveSearch:
     def __init__(self, state_encoder, hobo, constant_term, n_qubits_x, n_qubits_fx, lambda_=1.2):
@@ -40,8 +41,6 @@ class GroverAdaptiveSearch:
 
         self.lambda_ = lambda_
         self.rng = random.Random(42)
-
-        self.no_of_iterations = np.pi * int(math.ceil(math.log2(self.search_space))) / 4
 
         self.approx_state_encoder = state_encoder.to_gate(
             label="HUBO Encoder"
@@ -138,7 +137,7 @@ class GroverAdaptiveSearch:
 
         return qc
 
-    def grover_circuit(self, threshold, iterations):
+    def grover_circuit(self, threshold, iterations, visualize=False):
         x_reg = QuantumRegister(self.n_qubits_x, "x")
         fx_reg = QuantumRegister(self.n_qubits_fx, "f(x)")
         qc = QuantumCircuit(x_reg, fx_reg)
@@ -156,42 +155,46 @@ class GroverAdaptiveSearch:
         for i in range(iterations):
             qc.compose(self.approx_state_encoder, inplace=True)
             qc.barrier(label="Compute f(x)")
-            state = Statevector.from_instruction(qc)
-            # display(state.draw("latex"))
-            plot_signed_amplitude(state, f"Compute f(x) [Iteration {i + 1}]", self.n_qubits_x)
+            if visualize:
+                state = Statevector.from_instruction(qc)
+                # display(state.draw("latex"))
+                plot_signed_amplitude(state, f"Compute f(x) [Iteration {i + 1}]", self.n_qubits_x)
 
             qc.compose(oracle, qubits=fx_qubits, inplace=True)
             qc.barrier(label="Oracle")
-            state = Statevector.from_instruction(qc)
-            # display(state.draw("latex"))
-            plot_signed_amplitude(state, f"Oracle [Iteration {i + 1}]", self.n_qubits_x)
+            if visualize:
+                state = Statevector.from_instruction(qc)
+                # display(state.draw("latex"))
+                plot_signed_amplitude(state, f"Oracle [Iteration {i + 1}]", self.n_qubits_x)
 
             qc.compose(self.approx_state_encoder_inverse, inplace=True)
             qc.barrier(label="Uncompute f(x)")
-            state = Statevector.from_instruction(qc)
-            # display(state.draw("latex"))
-            plot_signed_amplitude(state, f"Uncompute f(x) [Iteration {i + 1}]", self.n_qubits_x)
+            if visualize:
+                state = Statevector.from_instruction(qc)
+                # display(state.draw("latex"))
+                plot_signed_amplitude(state, f"Uncompute f(x) [Iteration {i + 1}]", self.n_qubits_x)
 
             qc.compose(diffuser, qubits=x_qubits, inplace=True)
             qc.barrier(label="Diffuser")
-            state = Statevector.from_instruction(qc)
-            # display(state.draw("latex"))
-            plot_signed_amplitude(state, f"Diffuser [Iteration {i + 1}]", self.n_qubits_x)
+            if visualize:
+                state = Statevector.from_instruction(qc)
+                # display(state.draw("latex"))
+                plot_signed_amplitude(state, f"Diffuser [Iteration {i + 1}]", self.n_qubits_x)
 
-            if i==0:
+            if i==0 and visualize:
                 display(qc.draw("mpl", scale=0.5, fold=-1))
 
         return qc
 
-    def measure(self, threshold, iterations):
-        qc = self.grover_circuit(threshold, iterations)
+    def measure(self, threshold, iterations, visualize=False):
+        qc = self.grover_circuit(threshold, iterations, visualize)
         state = Statevector.from_instruction(qc)
         probabilities = state.probabilities(qargs=list(range(self.n_qubits_x)))
         result = self.rng.choices(range(self.search_space), weights=probabilities, k=1)[0]
 
         return result
 
-    def run(self, max_rounds=None):
+    def run(self, visualize=False, max_rounds=None):
         m = 1.0
         max_m = math.sqrt(self.search_space)
         R = 0
@@ -200,11 +203,11 @@ class GroverAdaptiveSearch:
         print("Initial solution, x:", self.best_x_in_binary)
         print("Initial cost, f(x):", self.best_fx)
 
-        self.no_of_iterations = self.no_of_iterations if max_rounds is None else max_rounds
+        no_of_iterations = math.ceil(math.log2(self.search_space)*2) if max_rounds is None else max_rounds
 
-        print("\n> Starting Grover Adaptive Search for", self.no_of_iterations, "rounds\n")
+        print("\n> Starting Grover Adaptive Search for", no_of_iterations, "rounds\n")
 
-        for iteration in range(self.no_of_iterations):
+        for iteration in range(no_of_iterations):
             # Randomly select Grover iterations
             upper_bound = max(1, math.floor(m))+1
             if upper_bound > lower_bound:
@@ -216,7 +219,7 @@ class GroverAdaptiveSearch:
 
             # Mark all f(x) values < current best value
             threshold = self.best_fx 
-            candidate_index = self.measure(threshold, j)
+            candidate_index = self.measure(threshold, j, visualize)
             R += j
 
             candidate = self.decode(candidate_index)
