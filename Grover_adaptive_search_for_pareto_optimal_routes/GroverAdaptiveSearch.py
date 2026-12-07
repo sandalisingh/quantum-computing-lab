@@ -267,13 +267,21 @@ class GroverAdaptiveSearch:
 
         return qc
 
-    def measure(self, threshold, iterations, visualize=False):
+    def measure(self, threshold, iterations, visualize=False, tolerance=0.05):
         qc = self.grover_circuit(threshold, iterations, visualize)
         state = Statevector.from_instruction(qc)
-        probabilities = state.probabilities(qargs=list(range(self.n_qubits_x)))
-        result = self.rng.choices(range(self.search_space), weights=probabilities, k=1)[0]
 
-        return result
+        probabilities = state.probabilities(qargs=list(range(self.n_qubits_x)))
+        amplitudes = np.sqrt(probabilities)
+
+        target = 1 / np.sqrt(self.search_space)
+
+        indices = [
+            i for i, a in enumerate(amplitudes)
+            if abs(a - target) <= tolerance
+        ]
+
+        return indices
     
     def run(self, visualize=False, max_rounds=None):
         m = 1.0
@@ -304,13 +312,13 @@ class GroverAdaptiveSearch:
                 for obj, data in self.minimization_objectives.items()
             }
 
-            candidate_index = self.measure(threshold_dict, j, visualize)
+            candidate_indices = self.measure(threshold_dict, j, visualize)
             R += j
 
-            candidate = self.decode(candidate_index)
+            single_candidate = self.decode(candidate_indices[0])
 
             candidate_cost = {
-                obj: self.hobo(obj, candidate)
+                obj: self.hobo(obj, single_candidate)
                 for obj in self.minimization_objectives
             }
 
@@ -321,8 +329,8 @@ class GroverAdaptiveSearch:
             )
 
             if improved:
-                self.best_x_in_dec = candidate_index
-                self.best_x_in_binary = candidate
+                self.best_x_in_dec = candidate_indices
+                self.best_x_in_binary = single_candidate
                 self.best_fx = candidate_cost
 
                 m = j + 1
@@ -333,7 +341,7 @@ class GroverAdaptiveSearch:
                 m = min(lambda_ * m, max_m)
 
             print({
-                "Candidate": candidate.tolist(),
+                "Candidate": single_candidate.tolist(),
                 "Candidate_cost": candidate_cost,
                 "Best_solution": self.best_x_in_binary.tolist(),
                 "Best_cost": self.best_fx,
