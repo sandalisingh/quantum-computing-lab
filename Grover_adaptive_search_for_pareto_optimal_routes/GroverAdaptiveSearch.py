@@ -290,6 +290,8 @@ class GroverAdaptiveSearch:
             if max_rounds is None else max_rounds
         )
 
+        print(f"Beginning Grover Adaptive Search for {no_of_iterations} rounds... ")
+
         for iteration in range(no_of_iterations):
             upper_bound = max(1, math.floor(m)) + 1
             j = self.rng.randrange(lower_bound, upper_bound) if upper_bound > lower_bound else 0
